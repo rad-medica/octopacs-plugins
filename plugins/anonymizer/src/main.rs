@@ -7,7 +7,7 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::get;
-use axum::{Json, Router};
+use axum::Router;
 use gateway::{error_page, manifest, staff_routes, uid_ok, zip_response, zip_study, Cfg, Gateway, Shared, Staff};
 use serde::Deserialize;
 
@@ -46,6 +46,6 @@ async fn main() -> anyhow::Result<()> {
     gateway::init_logs();
     let gw = Gateway::new(Cfg::from_env("anonymizer", 18104)?)?;
     let m = manifest(&gw.cfg, "Descarga una copia anonimizada del estudio como ZIP (según PS3.15 anexo E, sin declaración de conformidad). No borra texto quemado en la imagen", "Anonimizar y descargar", "anonymize?study={study_uid}");
-    let app = Router::new().route("/plugin.json", get(move || async move { Json(m) })).route("/anonymize", get(download)).merge(staff_routes()).with_state(gw.clone());
-    gateway::serve(&gw.cfg, app).await
+    let app = Router::new().route("/anonymize", get(download)).merge(staff_routes()).with_state(gw.clone());
+    gateway::serve(&gw, m, app).await
 }

@@ -14,7 +14,7 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{from_fn_with_state, map_response, Next};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
-use axum::{Form, Json, Router};
+use axum::{Form, Router};
 use chrono::{DateTime, Duration, Utc};
 use gateway::{error_page, esc, manifest, page, relay, staff_routes, uid_ok, zip_response, zip_study, Cfg, Gateway, Sessions, Shared, Staff};
 use serde::{Deserialize, Serialize};
@@ -552,6 +552,11 @@ fn load(file: &std::path::Path) -> Result<Vec<Share>> {
 async fn main() -> Result<()> {
     gateway::init_logs();
     let gw = Gateway::new(Cfg::from_env("results-broker", 18105)?)?;
+    // Its pages and patient links are written for the root of their own origin: patients get a link to this service,
+    // not to the PACS, so it is never put behind the octoPACS plugin proxy.
+    if gw.cfg.base != "/" {
+        anyhow::bail!("results-broker must be served at the root of its own origin: PLUGIN_PUBLIC_URL without a path");
+    }
     let token_file = std::env::var("BROKER_PACS_TOKEN_FILE").map_err(|_| anyhow!("BROKER_PACS_TOKEN_FILE is required: a file with the API token of a reader user of octoPACS"))?;
     let token = std::fs::read_to_string(&token_file).with_context(|| format!("reading {token_file}"))?.trim().to_string();
     let who = gw.whoami(&token).await.context("the broker's PACS token was refused")?;
@@ -577,7 +582,6 @@ async fn main() -> Result<()> {
     }));
     let m = manifest(&gw.cfg, "Entrega de resultados: crea un enlace con caducidad para que el paciente vea y descargue su estudio", "Entregar resultados", "share?study={study_uid}");
     let mut router = Router::new()
-        .route("/plugin.json", get(move || async move { Json(m) }))
         .route("/share", get(share_page).post(create_share))
         .route("/revoke", post(revoke))
         .route("/r/{token}", get(open_link).post(open_with_pin))
@@ -591,7 +595,7 @@ async fn main() -> Result<()> {
         let ohif = Router::new().route("/app-config.js", get(gateway::ohif_config)).fallback_service(gateway::site(&dir)).layer(from_fn_with_state(app.clone(), require_visitor));
         router = router.merge(ohif);
     }
-    gateway::serve(&gw.cfg, router.layer(map_response(harden)).with_state(app)).await
+    gateway::serve(&gw, m, router.layer(map_response(harden)).with_state(app)).await
 }
 
 #[cfg(test)]

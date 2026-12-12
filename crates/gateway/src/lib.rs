@@ -34,13 +34,19 @@ pub struct Cfg {
     pub addr: SocketAddr,
     /// How browsers reach this service. Always ends with `/`.
     pub public_url: String,
+    /// Path of `public_url` (`/`, or `/plugins/ohif/` behind the octoPACS plugin proxy). Starts and ends with `/`.
+    pub base: String,
+    /// Where the octoPACS plugin proxy reaches this service; empty when it is served at its own root (not proxied).
+    pub upstream: String,
     /// octoPACS HTTP origin, without a trailing `/`.
     pub pacs: String,
 }
 
 impl Cfg {
     /// `PLUGIN_ADDR` (default `127.0.0.1:<port>`), `PLUGIN_PUBLIC_URL` (default `http://<addr>/`),
-    /// `PACS_URL` (default `http://127.0.0.1:8080`).
+    /// `PACS_URL` (default `http://127.0.0.1:8080`). A public URL with a path (`https://pacs/plugins/ohif/`) means the
+    /// octoPACS plugin proxy serves it there; `PLUGIN_UPSTREAM_URL` (default `http://<addr>/`, loopback for `0.0.0.0`)
+    /// is where that proxy reaches this service.
     pub fn from_env(name: &'static str, port: u16) -> Result<Self> {
         let addr: SocketAddr = std::env::var("PLUGIN_ADDR").unwrap_or_else(|_| format!("127.0.0.1:{port}")).parse().context("PLUGIN_ADDR must be ip:port")?;
         let mut public_url = std::env::var("PLUGIN_PUBLIC_URL").unwrap_or_else(|_| format!("http://{addr}/"));
@@ -53,7 +59,37 @@ impl Cfg {
                 bail!("{what} must be http(s)");
             }
         }
-        Ok(Self { name, addr, public_url, pacs })
+        let parsed = reqwest::Url::parse(&public_url).context("PLUGIN_PUBLIC_URL is not a URL")?;
+        if parsed.query().is_some() || parsed.fragment().is_some() {
+            bail!("PLUGIN_PUBLIC_URL must have no query or fragment");
+        }
+        let base = parsed.path().to_string();
+        let upstream = if base == "/" {
+            String::new()
+        } else {
+            let local = if addr.ip().is_unspecified() { SocketAddr::from(([127, 0, 0, 1], addr.port())) } else { addr };
+            let u = std::env::var("PLUGIN_UPSTREAM_URL").unwrap_or_else(|_| format!("http://{local}/"));
+            if !(u.starts_with("http://") || u.starts_with("https://")) {
+                bail!("PLUGIN_UPSTREAM_URL must be http(s)");
+            }
+            u
+        };
+        Ok(Self { name, addr, public_url, base, upstream, pacs })
+    }
+
+    /// A path of this service as the browser sees it: `path("login")` is `/login`, or `/plugins/ohif/login` behind the proxy.
+    pub fn path(&self, p: &str) -> String {
+        format!("{}{}", self.base, p.trim_start_matches('/'))
+    }
+
+    /// Origin the browser uses. Behind the proxy it is the configured public URL's (the request reaches this service
+    /// from the proxy); at the root it comes from the request, as a reverse proxy in front may terminate TLS.
+    pub fn origin(&self, headers: &HeaderMap) -> String {
+        if self.base == "/" {
+            return origin(headers);
+        }
+        let end = self.public_url.len() - self.base.len();
+        self.public_url[..end].to_string()
     }
 
     fn secure(&self) -> bool {
@@ -211,12 +247,13 @@ fn wants_html(parts: &Parts) -> bool {
     parts.method == Method::GET && parts.headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()).is_some_and(|a| a.contains("text/html"))
 }
 
-fn to_login(parts: &Parts) -> Response {
+fn to_login(gw: &Gateway, parts: &Parts) -> Response {
+    let login = gw.cfg.path("login");
     if !wants_html(parts) {
-        return (StatusCode::UNAUTHORIZED, "sign in at /login").into_response();
+        return (StatusCode::UNAUTHORIZED, format!("sign in at {login}")).into_response();
     }
-    let next = parts.uri.path_and_query().map(|p| p.as_str()).unwrap_or("/");
-    Redirect::to(&format!("/login?next={}", pct(next))).into_response()
+    let next = gw.cfg.path(parts.uri.path_and_query().map(|p| p.as_str()).unwrap_or("/"));
+    Redirect::to(&format!("{login}?next={}", pct(&next))).into_response()
 }
 
 /// Handlers take `Staff` as an argument: without a session a page goes to `/login`, anything else gets 401.
@@ -229,7 +266,7 @@ where
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Response> {
         let gw = Shared::from_ref(state);
-        gw.staff.get(&parts.headers).ok_or_else(|| to_login(parts))
+        gw.staff.get(&parts.headers).ok_or_else(|| to_login(&gw, parts))
     }
 }
 
@@ -237,7 +274,7 @@ where
 pub async fn require_staff(State(gw): State<Shared>, req: Request, next: Next) -> Response {
     let (parts, body) = req.into_parts();
     if gw.staff.get(&parts.headers).is_none() {
-        return to_login(&parts);
+        return to_login(&gw, &parts);
     }
     next.run(Request::from_parts(parts, body)).await
 }
@@ -281,11 +318,11 @@ pub fn error_page(status: StatusCode, message: &str) -> Response {
     (status, page("Error", &format!("<h1>No se pudo completar</h1><p class=\"err\">{}</p>", esc(message)))).into_response()
 }
 
-/// Only a path on this service: never `//host` or a scheme.
-fn safe_next(next: Option<&str>) -> &str {
+/// Only a path on this service: never `//host` or a scheme. `home` when there is none.
+fn safe_next<'a>(next: Option<&'a str>, home: &'a str) -> &'a str {
     match next {
         Some(n) if n.starts_with('/') && !n.starts_with("//") && !n.starts_with("/\\") => n,
-        _ => "/",
+        _ => home,
     }
 }
 
@@ -300,17 +337,18 @@ fn login_form(gw: &Gateway, next: &str, error: &str) -> Html<String> {
         "Iniciar sesión",
         &format!(
             "<h1>{}</h1><p class=\"muted\">Este servicio trabaja con tus permisos en octoPACS. Pega tu token de API una vez; se guarda solo en este servidor mientras dure la sesión.</p>\
-             <form class=\"card\" method=\"post\" action=\"/login\">{err}<input type=\"hidden\" name=\"next\" value=\"{}\">\
+             <form class=\"card\" method=\"post\" action=\"{}\">{err}<input type=\"hidden\" name=\"next\" value=\"{}\">\
              <label for=\"t\">Token de API de octoPACS</label><input id=\"t\" name=\"token\" type=\"password\" autocomplete=\"off\" required autofocus>\
              <button type=\"submit\">Entrar</button></form>",
             esc(gw.cfg.name),
+            esc(&gw.cfg.path("login")),
             esc(next)
         ),
     )
 }
 
 async fn login_page(State(gw): State<Shared>, Query(q): Query<LoginQuery>) -> Html<String> {
-    login_form(&gw, safe_next(q.next.as_deref()), "")
+    login_form(&gw, safe_next(q.next.as_deref(), &gw.cfg.base), "")
 }
 
 #[derive(Deserialize)]
@@ -320,7 +358,7 @@ struct LoginForm {
 }
 
 async fn login(State(gw): State<Shared>, Form(f): Form<LoginForm>) -> Response {
-    let next = safe_next(f.next.as_deref());
+    let next = safe_next(f.next.as_deref(), &gw.cfg.base);
     match gw.whoami(f.token.trim()).await {
         Ok(staff) => {
             tracing::info!("{} signed in as {}", staff.username, staff.role);
@@ -334,7 +372,7 @@ async fn login(State(gw): State<Shared>, Form(f): Form<LoginForm>) -> Response {
 }
 
 async fn logout(State(gw): State<Shared>, headers: HeaderMap) -> Response {
-    ([(header::SET_COOKIE, gw.staff.close(&headers))], Redirect::to("/login")).into_response()
+    ([(header::SET_COOKIE, gw.staff.close(&headers))], Redirect::to(&gw.cfg.path("login"))).into_response()
 }
 
 /// `/login`, `/logout` and `/healthz`, for any state that holds the gateway.
@@ -360,7 +398,8 @@ const RELAY_REQUEST: &[header::HeaderName] = &[header::ACCEPT, header::RANGE, he
 const RELAY_RESPONSE: &[header::HeaderName] = &[header::CONTENT_TYPE, header::CONTENT_LENGTH, header::CONTENT_RANGE, header::ETAG, header::CACHE_CONTROL, header::WARNING];
 
 /// Relay one read-only request to the PACS with `token`. `path_and_query` is the upstream path (`/dicomweb/...`).
-/// The browser's Host goes along, so `BulkDataURI` and `RetrieveURL` in the answer point back at this service.
+/// The browser's origin and this service's base path go along (`Host`, `X-Forwarded-Proto`, `X-Forwarded-Prefix`), so
+/// `BulkDataURI` and `RetrieveURL` in the answer point back at this service.
 pub async fn relay(gw: &Gateway, token: &str, method: &Method, path_and_query: &str, headers: &HeaderMap) -> Response {
     if !matches!(*method, Method::GET | Method::HEAD) {
         return (StatusCode::METHOD_NOT_ALLOWED, "read only").into_response();
@@ -371,9 +410,12 @@ pub async fn relay(gw: &Gateway, token: &str, method: &Method, path_and_query: &
             req = req.header(name, v);
         }
     }
-    if let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()).filter(|v| host_ok(v)) {
-        req = req.header(header::HOST, host).header("x-forwarded-proto", if gw.cfg.secure() { "https" } else { "http" });
+    let origin = gw.cfg.origin(headers);
+    if let Some((proto, host)) = origin.split_once("://").filter(|(_, h)| host_ok(h)) {
+        req = req.header(header::HOST, host).header("x-forwarded-proto", proto);
     }
+    // Always sent, even empty: it tells octoPACS the links must lead back to this relay, not to its own public URL.
+    req = req.header("x-forwarded-prefix", gw.cfg.base.trim_end_matches('/'));
     match req.send().await {
         Ok(up) => {
             let mut out = Response::builder().status(up.status());
@@ -416,9 +458,15 @@ pub fn origin(headers: &HeaderMap) -> String {
 }
 
 /// `app-config.js` for an OHIF build served by this crate: one DICOMweb source, the relay on this same origin.
-pub async fn ohif_config() -> Response {
-    const JS: &str = r#"window.config = {
-  routerBasename: null,
+pub async fn ohif_config(State(gw): State<Shared>) -> Response {
+    let base = gw.cfg.base.trim_end_matches('/');
+    let router = if base.is_empty() { "null".to_string() } else { format!("'{base}'") };
+    let js = OHIF_CONFIG.replace("__ROUTER__", &router).replace("/__BASE__dicomweb", &format!("{base}/dicomweb"));
+    ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8"), (header::CACHE_CONTROL, "no-cache")], js).into_response()
+}
+
+const OHIF_CONFIG: &str = r#"window.config = {
+  routerBasename: __ROUTER__,
   extensions: [],
   modes: [],
   showStudyList: true,
@@ -429,9 +477,9 @@ pub async fn ohif_config() -> Response {
     configuration: {
       friendlyName: 'octoPACS',
       name: 'octopacs',
-      qidoRoot: window.location.origin + '/dicomweb',
-      wadoRoot: window.location.origin + '/dicomweb',
-      wadoUriRoot: window.location.origin + '/dicomweb/wado',
+      qidoRoot: window.location.origin + '/__BASE__dicomweb',
+      wadoRoot: window.location.origin + '/__BASE__dicomweb',
+      wadoUriRoot: window.location.origin + '/__BASE__dicomweb/wado',
       qidoSupportsIncludeField: false,
       imageRendering: 'wadors',
       thumbnailRendering: 'wadors',
@@ -445,14 +493,99 @@ pub async fn ohif_config() -> Response {
   }],
 };
 "#;
-    ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8"), (header::CACHE_CONTROL, "no-cache")], JS).into_response()
-}
 
 // ---- static sites ----------------------------------------------------------------------------------------
 
 /// A built single-page viewer: files from `dir`, unknown paths fall back to `index.html` (client-side routes).
 pub fn site(dir: &Path) -> ServeDir<ServeFile> {
     ServeDir::new(dir).append_index_html_on_directories(true).fallback(ServeFile::new(dir.join("index.html")))
+}
+
+/// What a webpack build made for `/` writes as its public path; chunks, CSS and workers load from there.
+const WEBPACK_ROOT: &str = "__webpack_require__.p = \"/\"";
+
+/// The scripts and stylesheets of a webpack build made for `/`, moved under `base`: `(route, rewritten file)` for each
+/// script that holds [`WEBPACK_ROOT`] and each stylesheet with a root-absolute `url(/…)` (fonts, images). Nothing at the
+/// root, or for builds with relative paths (Vite).
+pub fn rebase_bundles(dir: &Path, base: &str) -> Result<Vec<(String, Vec<u8>)>> {
+    let mut out = Vec::new();
+    if base == "/" {
+        return Ok(out);
+    }
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d)? {
+            let p = e?.path();
+            if p.is_dir() {
+                todo.push(p);
+            } else {
+                let ext = p.extension().and_then(|x| x.to_str()).unwrap_or("");
+                if ext != "js" && ext != "css" {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&p).unwrap_or_default();
+                let new = if ext == "js" {
+                    text.replace(WEBPACK_ROOT, &format!("__webpack_require__.p = \"{base}\""))
+                } else {
+                    rebase_css(&text, base)
+                };
+                if new != text {
+                    let rel = p.strip_prefix(dir)?.to_string_lossy().replace('\\', "/");
+                    out.push((format!("/{rel}"), new.into_bytes()));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// `url(/x)` (also quoted) becomes `url(<base>x)`; `url(//host/…)` is another origin and stays.
+fn rebase_css(css: &str, base: &str) -> String {
+    let mut out = css.to_string();
+    for q in ["", "\"", "'"] {
+        let from = format!("url({q}/");
+        let mut s = String::with_capacity(out.len());
+        let mut rest = out.as_str();
+        while let Some(i) = rest.find(&from) {
+            let after = &rest[i + from.len()..];
+            s.push_str(&rest[..i]);
+            if after.starts_with('/') {
+                s.push_str(&from);
+            } else {
+                s.push_str(&format!("url({q}{base}"));
+            }
+            rest = after;
+        }
+        s.push_str(rest);
+        out = s;
+    }
+    out
+}
+
+/// `index.html` of a build made for `/`, moved under `base`: root-absolute `src` and `href` and OHIF's
+/// `window.PUBLIC_URL` get the prefix. Protocol-relative `//host` URLs are left alone.
+pub fn rebase_html(html: &str, base: &str) -> String {
+    if base == "/" {
+        return html.to_string();
+    }
+    let mut out = html.replace("PUBLIC_URL=\"/\"", &format!("PUBLIC_URL=\"{base}\""));
+    for attr in ["src=\"", "href=\""] {
+        let mut done = String::with_capacity(out.len());
+        let mut rest = out.as_str();
+        while let Some(i) = rest.find(attr) {
+            let (head, tail) = rest.split_at(i + attr.len());
+            done.push_str(head);
+            if tail.starts_with('/') && !tail.starts_with("//") {
+                done.push_str(base);
+                rest = &tail[1..];
+            } else {
+                rest = tail;
+            }
+        }
+        done.push_str(rest);
+        out = done;
+    }
+    out
 }
 
 // ---- ZIP of a study ----------------------------------------------------------------------------------------
@@ -541,7 +674,8 @@ pub fn manifest(cfg: &Cfg, description: &str, label: &str, action_path: &str) ->
             "key": "base_url", "label": "Dirección del servicio", "type": "url", "default": cfg.public_url,
             "help": "Dirección con la que el navegador llega a este plugin. Termina en /."
         }],
-        "actions": [{ "id": "open", "label": label, "url": format!("{{setting.base_url|raw}}{action_path}"), "target": "_blank" }]
+        "actions": [{ "id": "open", "label": label, "url": format!("{{setting.base_url|raw}}{action_path}"), "target": "_blank" }],
+        "upstream": cfg.upstream,
     })
 }
 
@@ -549,18 +683,91 @@ pub fn init_logs() {
     tracing_subscriber::fmt().with_target(false).init();
 }
 
-pub async fn serve(cfg: &Cfg, app: Router) -> Result<()> {
+/// Serve `app` plus `/plugin.json`. With `OCTOPACS_REGISTER_TOKEN` or `OCTOPACS_REGISTER_TOKEN_FILE`, the service
+/// also registers itself in octoPACS (retrying until the PACS answers), so nobody has to paste its manifest URL.
+pub async fn serve(gw: &Shared, manifest: Value, app: Router) -> Result<()> {
+    let cfg = &gw.cfg;
+    if let Some(token) = register_token()? {
+        tokio::spawn(register(gw.clone(), token, manifest.clone()));
+    }
+    let app = app.route("/plugin.json", get(move || async move { Json(manifest) }));
     let listener = tokio::net::TcpListener::bind(cfg.addr).await.with_context(|| format!("cannot listen on {}", cfg.addr))?;
     tracing::info!("{} on {} (public {}), PACS {}; manifest at {}plugin.json", cfg.name, cfg.addr, cfg.public_url, cfg.pacs, cfg.public_url);
     axum::serve(listener, app).await?;
     Ok(())
 }
 
+fn register_token() -> Result<Option<String>> {
+    if let Some(t) = std::env::var("OCTOPACS_REGISTER_TOKEN").ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
+        return Ok(Some(t));
+    }
+    match std::env::var("OCTOPACS_REGISTER_TOKEN_FILE") {
+        Ok(f) if !f.is_empty() => {
+            let t = std::fs::read_to_string(&f).with_context(|| format!("OCTOPACS_REGISTER_TOKEN_FILE={f}"))?.trim().to_string();
+            if t.is_empty() {
+                bail!("OCTOPACS_REGISTER_TOKEN_FILE={f} is empty");
+            }
+            Ok(Some(t))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// POST the manifest to `/api/plugins/register` until octoPACS takes it. A refusal (4xx) is final: it is logged.
+async fn register(gw: Shared, token: String, manifest: Value) {
+    let url = format!("{}/api/plugins/register", gw.cfg.pacs);
+    let mut wait = 2;
+    loop {
+        match gw.http.post(&url).bearer_auth(&token).json(&manifest).timeout(Duration::from_secs(30)).send().await {
+            Ok(r) if r.status().is_success() => {
+                tracing::info!("registered in octoPACS ({url})");
+                return;
+            }
+            Ok(r) if r.status().is_client_error() => {
+                let status = r.status();
+                tracing::error!("octoPACS refused the registration: {status} {}", r.text().await.unwrap_or_default());
+                return;
+            }
+            Ok(r) => tracing::warn!("octoPACS answered {} to the registration; retrying in {wait} s", r.status()),
+            Err(e) => tracing::warn!("octoPACS unreachable for the registration ({e}); retrying in {wait} s"),
+        }
+        tokio::time::sleep(Duration::from_secs(wait)).await;
+        wait = (wait * 2).min(60);
+    }
+}
+
+fn index_page<S: Clone + Send + Sync + 'static>(index: Arc<str>) -> axum::routing::MethodRouter<S> {
+    get(move || {
+        let index = index.clone();
+        async move { ([(header::CACHE_CONTROL, "no-cache")], Html(index.to_string())) }
+    })
+}
+
 /// A whole viewer plugin: sign-in, same-origin DICOMweb, the built viewer behind the session, a public manifest.
 pub async fn serve_viewer(gw: Shared, dir: PathBuf, manifest: Value, extra: Router<Shared>) -> Result<()> {
-    let guarded = Router::new().merge(extra).merge(dicomweb_routes()).fallback_service(site(&dir)).layer(from_fn_with_state(gw.clone(), require_staff));
-    let app = Router::new().route("/plugin.json", get(move || async move { Json(manifest) })).merge(staff_routes()).merge(guarded).with_state(gw.clone());
-    serve(&gw.cfg, app).await
+    // The build's index.html, moved under the base path when the plugin proxy serves it (the files themselves are not).
+    let index: Arc<str> = rebase_html(&std::fs::read_to_string(dir.join("index.html"))?, &gw.cfg.base).into();
+    let files = ServeDir::new(&dir).append_index_html_on_directories(false).fallback(index_page::<()>(index.clone()));
+    let mut rebased = Router::new();
+    for (path, body) in rebase_bundles(&dir, &gw.cfg.base)? {
+        let body: Arc<[u8]> = body.into();
+        let mime = if path.ends_with(".css") { "text/css; charset=utf-8" } else { "text/javascript; charset=utf-8" };
+        rebased = rebased.route(&path, get(move || {
+            let body = body.clone();
+            // Revalidated: the same file name holds another path when PLUGIN_PUBLIC_URL changes.
+            async move { ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "no-cache")], body.to_vec()) }
+        }));
+    }
+    let guarded = Router::new()
+        .merge(extra)
+        .merge(rebased)
+        .merge(dicomweb_routes())
+        .route("/", index_page(index.clone()))
+        .route("/index.html", index_page(index))
+        .fallback_service(files)
+        .layer(from_fn_with_state(gw.clone(), require_staff));
+    let app = Router::new().merge(staff_routes()).merge(guarded).with_state(gw.clone());
+    serve(&gw, manifest, app).await
 }
 
 #[cfg(test)]
@@ -568,11 +775,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_build_for_the_root_moves_under_the_proxy_path() {
+        let html = r#"<script>window.PUBLIC_URL="/"</script><script src="/app.js"></script><link href="/a.css"><img src="//cdn.example/x.png"><a href="./rel">"#;
+        assert_eq!(rebase_html(html, "/"), html);
+        assert_eq!(
+            rebase_html(html, "/plugins/ohif/"),
+            r#"<script>window.PUBLIC_URL="/plugins/ohif/"</script><script src="/plugins/ohif/app.js"></script><link href="/plugins/ohif/a.css"><img src="//cdn.example/x.png"><a href="./rel">"#
+        );
+    }
+
+    #[test]
+    fn webpack_bundles_load_their_chunks_under_the_proxy_path() {
+        let dir = std::env::temp_dir().join(format!("gw-rebase-{}", random_id()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("app.js"), "a;__webpack_require__.p = \"/\";b").unwrap();
+        std::fs::write(dir.join("sub/w.js"), "__webpack_require__.p = \"/\"").unwrap();
+        std::fs::write(dir.join("vite.js"), "import('./x.js')").unwrap();
+        std::fs::write(dir.join("app.css"), "a{src:url(/f.woff2)}b{src:url('/g.png')}c{src:url(//cdn/x)}d{src:url(./h)}").unwrap();
+        std::fs::write(dir.join("plain.css"), "a{color:red}").unwrap();
+        assert!(rebase_bundles(&dir, "/").unwrap().is_empty());
+        let mut got = rebase_bundles(&dir, "/plugins/ohif/").unwrap();
+        got.sort();
+        assert_eq!(got, vec![
+            ("/app.css".to_string(), b"a{src:url(/plugins/ohif/f.woff2)}b{src:url('/plugins/ohif/g.png')}c{src:url(//cdn/x)}d{src:url(./h)}".to_vec()),
+            ("/app.js".to_string(), b"a;__webpack_require__.p = \"/plugins/ohif/\";b".to_vec()),
+            ("/sub/w.js".to_string(), b"__webpack_require__.p = \"/plugins/ohif/\"".to_vec()),
+        ]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn paths_and_origin_follow_the_public_url() {
+        let cfg = |public: &str, base: &str| Cfg { name: "ohif", addr: "127.0.0.1:1".parse().unwrap(), public_url: public.into(), base: base.into(), upstream: String::new(), pacs: String::new() };
+        let mut h = HeaderMap::new();
+        h.insert(header::HOST, HeaderValue::from_static("127.0.0.1:18101"));
+        let proxied = cfg("https://pacs.example:8443/plugins/ohif/", "/plugins/ohif/");
+        assert_eq!((proxied.path("login"), proxied.path("/viewer?x=1"), proxied.origin(&h)), ("/plugins/ohif/login".into(), "/plugins/ohif/viewer?x=1".into(), "https://pacs.example:8443".into()));
+        let root = cfg("http://127.0.0.1:18101/", "/");
+        assert_eq!((root.path("login"), root.origin(&h)), ("/login".into(), "http://127.0.0.1:18101".into()));
+    }
+
+    #[test]
     fn uids_and_redirect_targets_are_checked() {
         assert!(uid_ok("1.2.840.10008.1.2") && !uid_ok("") && !uid_ok("1.2/../x") && !uid_ok("1.2&a=b") && !uid_ok(&"1".repeat(65)));
-        assert_eq!(safe_next(Some("/viewer?StudyInstanceUIDs=1.2")), "/viewer?StudyInstanceUIDs=1.2");
+        assert_eq!(safe_next(Some("/viewer?StudyInstanceUIDs=1.2"), "/"), "/viewer?StudyInstanceUIDs=1.2");
         for bad in [Some("//evil.example"), Some("https://evil.example"), Some("/\\evil"), None] {
-            assert_eq!(safe_next(bad), "/");
+            assert_eq!(safe_next(bad, "/plugins/ohif/"), "/plugins/ohif/");
         }
         assert!(host_ok("pacs.local:8080") && !host_ok("a b") && !host_ok("x\ny"));
     }

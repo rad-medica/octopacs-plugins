@@ -4,7 +4,7 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::get;
-use axum::{Json, Router};
+use axum::Router;
 use gateway::{error_page, manifest, staff_routes, uid_ok, zip_response, zip_study, Cfg, Gateway, Shared, Staff};
 use serde::Deserialize;
 
@@ -31,6 +31,6 @@ async fn main() -> anyhow::Result<()> {
     gateway::init_logs();
     let gw = Gateway::new(Cfg::from_env("study-zip", 18103)?)?;
     let m = manifest(&gw.cfg, "Descarga un estudio completo como ZIP de archivos DICOM, tal como están guardados", "Descargar ZIP", "zip?study={study_uid}");
-    let app = Router::new().route("/plugin.json", get(move || async move { Json(m) })).route("/zip", get(download)).merge(staff_routes()).with_state(gw.clone());
-    gateway::serve(&gw.cfg, app).await
+    let app = Router::new().route("/zip", get(download)).merge(staff_routes()).with_state(gw.clone());
+    gateway::serve(&gw, m, app).await
 }

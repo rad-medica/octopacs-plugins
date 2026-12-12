@@ -58,11 +58,28 @@ BROKER_PACS_TOKEN_FILE=/secure/reader.token ./target/release/results-broker
 Then, in the octoPACS console, *Plugins → URL del manifest*: `http://<host>:<port>/plugin.json` for each service, and
 paste the `plugins/<name>/manifest.json` of the manifest-only viewers into *manifest inline*.
 
+Or let each service register itself: give it the register token shown in *Plugins → Auto-registro*
+(`OCTOPACS_REGISTER_TOKEN_FILE=/secure/plugin-register.token`). It posts its manifest to
+`$PACS_URL/api/plugins/register` at start-up, retrying with backoff while octoPACS is down; a refusal (4xx) is final and
+logged. Registering again updates the manifest but keeps the plugin paused if an admin paused it.
+
+### Behind the octoPACS plugin proxy
+
+With the octoPACS setting `plugins.proxy` (`port` or `path`), one octoPACS port serves every service at
+`/plugins/<name>/`. Start the service with `PLUGIN_PUBLIC_URL` pointing there, e.g.
+`PLUGIN_PUBLIC_URL=https://pacs.example/plugins/ohif/`: links, cookies, sign-in redirects and the OHIF/webpack chunk path
+follow that prefix, and the manifest declares `upstream` (where the proxy reaches the service; `PLUGIN_UPSTREAM_URL`,
+default `http://<PLUGIN_ADDR>/`). The relay sends `X-Forwarded-Prefix`, so octoPACS answers with URLs under the same
+prefix. `results-broker` refuses a path: it serves public share links and must stay at the root of its own origin.
+In `path` mode plugin pages share the console's origin and could read its stored token: only run trusted builds there.
+
 | Variable | Default | Applies to |
 |---|---|---|
 | `PACS_URL` | `http://127.0.0.1:8080` | all |
 | `PLUGIN_ADDR` | `127.0.0.1:<port>` | all: listen address |
-| `PLUGIN_PUBLIC_URL` | `http://<addr>/` | all: how browsers reach the service; becomes the button's base URL |
+| `PLUGIN_PUBLIC_URL` | `http://<addr>/` | all: how browsers reach the service; becomes the button's base URL. A path (`/plugins/<name>/`) puts it behind the octoPACS proxy |
+| `PLUGIN_UPSTREAM_URL` | `http://<addr>/` | all, with a path in `PLUGIN_PUBLIC_URL`: where the octoPACS proxy reaches the service |
+| `OCTOPACS_REGISTER_TOKEN` / `OCTOPACS_REGISTER_TOKEN_FILE` | — | all: register with octoPACS at start-up |
 | `OHIF_DIR` | `plugins/ohif/dist` | `ohif` |
 | `RADSPIDER_WEB_DIR` | `plugins/radspider-web/dist` | `radspider-web` |
 | `BROKER_PACS_TOKEN_FILE` | required | `results-broker`: file with the token of a `reader` user |
