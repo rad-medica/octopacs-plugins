@@ -478,6 +478,8 @@ pub async fn zip_study(
     if uids.is_empty() {
         bail!("the study has no instances you can read");
     }
+    // shortcut: the whole ZIP is built on disk before the first byte is sent and there is no size cap; stream it
+    // (and bound concurrent downloads) once studies of several GB are downloaded routinely.
     // Fast deflate: uncompressed CT/MR shrink 2-3x, already-compressed pixel data costs little.
     let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).compression_level(Some(1));
     let mut zw = zip::ZipWriter::new(tempfile::tempfile()?);

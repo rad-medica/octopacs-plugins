@@ -76,6 +76,19 @@ struct Scope {
     sops: HashSet<String>,
 }
 
+/// Query parameters a visitor may send. Anything else is dropped: RustPACS lets a `StudyInstanceUID` (or any other
+/// attribute) in the query widen a search past the study in the path.
+const QUERY_OK: &[&str] = &["includefield", "limit", "offset", "fuzzymatching", "accept", "window", "viewport", "quality"];
+
+fn safe_query(query: Option<&str>) -> String {
+    query
+        .unwrap_or("")
+        .split('&')
+        .filter(|kv| QUERY_OK.contains(&kv.split('=').next().unwrap_or("").to_ascii_lowercase().as_str()))
+        .map(|kv| format!("&{kv}"))
+        .collect()
+}
+
 /// The upstream path for a relayed request, or `None` when it reaches outside the link's study.
 fn scoped(path: &str, query: Option<&str>, sc: &Scope) -> Option<String> {
     if path.contains('%') || path.contains("..") || path.contains('\\') || path.contains("//") {
@@ -84,13 +97,7 @@ fn scoped(path: &str, query: Option<&str>, sc: &Scope) -> Option<String> {
     let rest = path.strip_prefix("/dicomweb/studies")?;
     if rest.is_empty() {
         // Study search: the client's filters are dropped and the study is forced.
-        let keep: String = query
-            .unwrap_or("")
-            .split('&')
-            .filter(|kv| matches!(kv.split('=').next().unwrap_or("").to_ascii_lowercase().as_str(), "includefield" | "limit" | "offset"))
-            .map(|kv| format!("&{kv}"))
-            .collect();
-        return Some(format!("/dicomweb/studies?StudyInstanceUID={}{keep}", sc.study));
+        return Some(format!("/dicomweb/studies?StudyInstanceUID={}{}", sc.study, safe_query(query)));
     }
     let segs: Vec<&str> = rest.strip_prefix('/')?.split('/').collect();
     if segs[0] != sc.study {
@@ -113,10 +120,8 @@ fn scoped(path: &str, query: Option<&str>, sc: &Scope) -> Option<String> {
             _ => i += 1,
         }
     }
-    Some(match query {
-        Some(q) => format!("{path}?{q}"),
-        None => path.to_string(),
-    })
+    let q = safe_query(query);
+    Some(if q.is_empty() { path.to_string() } else { format!("{path}?{}", &q[1..]) })
 }
 
 fn sha(s: &str) -> String {
@@ -614,6 +619,12 @@ mod tests {
         // The study search is forced onto this study, whatever the client filters by.
         assert_eq!(scoped("/dicomweb/studies", Some("PatientID=*&StudyInstanceUID=9.9.9&limit=5"), &sc).unwrap(), "/dicomweb/studies?StudyInstanceUID=1.2.3&limit=5");
         assert_eq!(scoped("/dicomweb/studies/1.2.3/series", Some("includefield=all"), &sc).unwrap(), "/dicomweb/studies/1.2.3/series?includefield=all");
+        // A filter in the query cannot widen a search inside the study path to another study.
+        for q in ["StudyInstanceUID=9.9.9", "0020000D=9.9.9", "studyinstanceuid=9.9.9&limit=2", "PatientID=*", "%53tudyInstanceUID=9.9.9"] {
+            let up = scoped("/dicomweb/studies/1.2.3/series", Some(q), &sc).unwrap();
+            assert!(!up.contains("9.9.9") && !up.contains("PatientID") && !up.contains('%'), "{q} -> {up}");
+        }
+        assert_eq!(scoped("/dicomweb/studies/1.2.3/instances", Some("StudyInstanceUID=9.9.9&limit=2"), &sc).unwrap(), "/dicomweb/studies/1.2.3/instances?limit=2");
     }
 
     #[test]

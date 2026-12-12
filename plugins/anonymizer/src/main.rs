@@ -19,7 +19,7 @@ struct Download {
 fn readme(written: usize, skipped: usize) -> String {
     format!(
         "Estudio anonimizado por RustPACS.\n\nMétodo: {}.\n\nInstancias incluidas: {written}\nInstancias excluidas: {skipped} (informes estructurados, documentos encapsulados, estados de presentación e imágenes marcadas con anotaciones quemadas).\n\n\
-         Se eliminan los elementos privados, los identificadores del paciente, del centro y del personal, y se reemplazan todos los UID.\n\
+         Se eliminan los elementos privados, todos los nombres de persona y textos libres, los identificadores del paciente, del centro y del personal, y se reemplazan todos los UID.\n\
          Se conservan las fechas, el sexo, la edad, el peso y la talla.\n\n\
          LÍMITE: el texto quemado en los píxeles (ecografías, capturas secundarias, radiografías con rótulo) NO se detecta ni se borra. Revise las imágenes antes de compartirlas.\n",
         deid::METHOD
@@ -45,7 +45,7 @@ async fn download(State(gw): State<Shared>, staff: Staff, Query(q): Query<Downlo
 async fn main() -> anyhow::Result<()> {
     gateway::init_logs();
     let gw = Gateway::new(Cfg::from_env("anonymizer", 18104)?)?;
-    let m = manifest(&gw.cfg, "Descarga una copia anonimizada del estudio (PS3.15, perfil básico) como ZIP. No borra texto quemado en la imagen", "Anonimizar y descargar", "anonymize?study={study_uid}");
+    let m = manifest(&gw.cfg, "Descarga una copia anonimizada del estudio como ZIP (según PS3.15 anexo E, sin declaración de conformidad). No borra texto quemado en la imagen", "Anonimizar y descargar", "anonymize?study={study_uid}");
     let app = Router::new().route("/plugin.json", get(move || async move { Json(m) })).route("/anonymize", get(download)).merge(staff_routes()).with_state(gw.clone());
     gateway::serve(&gw.cfg, app).await
 }

@@ -74,7 +74,8 @@ Staff with role `clinician` or `admin` open *Entregar resultados* on a study and
 - The link token has 244 random bits and is shown once. Only its SHA-256 is stored.
 - A link can be revoked; revoking also ends the sessions opened from it. Five wrong access codes lock it.
 - Every relayed path is pinned to the link's study **and** to the series and instances that belong to it (RustPACS
-  resolves series and instance paths by their own UID). Study search is forced onto that study. Only GET.
+  resolves series and instance paths by their own UID). Study search is forced onto that study, and only a short
+  list of query parameters passes (RustPACS lets a `StudyInstanceUID` in the query override the path). Only GET.
 - Unknown, expired, revoked and locked links all answer the same 404.
 - Pages are sent with `Referrer-Policy: no-referrer`, `X-Robots-Tag: noindex` and `Cache-Control: no-store`.
 - Opens, downloads, refusals and revocations go to the log with the link's public id, never its token.
@@ -84,8 +85,10 @@ lockout is what protects them, not their hash. Shares live in one JSON file: fin
 
 ## anonymizer
 
-PS3.15 Annex E, Basic Application Level Confidentiality Profile, with the options *Retain Longitudinal Temporal
-Information (full dates)* and *Retain Patient Characteristics*:
+Modelled on PS3.15 Annex E (Basic Application Level Confidentiality Profile, with the options *Retain Longitudinal
+Temporal Information (full dates)* and *Retain Patient Characteristics*). **It is not a conformance claim**: the tag
+list was written by hand and has not been diffed against Table E.1-1. To compensate, every person name (VR PN) and
+every free-text element (VR LT, ST, UT) is removed whatever its tag.
 
 - removes private elements, curves, overlays and the identifying elements listed in `plugins/anonymizer/src/deid.rs`;
 - empties accession number, referring physician, birth date and study ID; replaces patient name and ID with a
