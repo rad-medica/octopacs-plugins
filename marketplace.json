@@ -1,0 +1,16 @@
+{
+  "name": "octopacs-plugins",
+  "plugins": [
+    { "name": "ohif", "description": "Visor web OHIF: botón «Ver en OHIF» en cada estudio", "service": true, "manifest": "http://127.0.0.1:18101/plugin.json", "docs": "https://github.com/rad-medica/octopacs-plugins#run" },
+    { "name": "radspider-web", "description": "Visor web radspider-web: botón «Ver en radspider-web» en cada estudio", "service": true, "manifest": "http://127.0.0.1:18102/plugin.json", "docs": "https://github.com/rad-medica/octopacs-plugins#run" },
+    { "name": "study-zip", "description": "Descarga un estudio completo como ZIP de archivos DICOM", "service": true, "manifest": "http://127.0.0.1:18103/plugin.json", "docs": "https://github.com/rad-medica/octopacs-plugins#run" },
+    { "name": "anonymizer", "description": "Descarga una copia anonimizada del estudio como ZIP (PS3.15 anexo E, sin declaración de conformidad)", "service": true, "manifest": "http://127.0.0.1:18104/plugin.json", "docs": "https://github.com/rad-medica/octopacs-plugins#anonymizer" },
+    { "name": "results-broker", "description": "Entrega de resultados: enlace con caducidad para que el paciente vea y descargue su estudio", "service": true, "manifest": "http://127.0.0.1:18105/plugin.json", "docs": "https://github.com/rad-medica/octopacs-plugins#results-broker" },
+    { "name": "radspider-desktop", "description": "Botón «Ver en radspider» (enlace radspider://). Requiere radspider instalado en el puesto", "manifest": "plugins/radspider-desktop/manifest.json" },
+    { "name": "radiant", "description": "Botón «Ver en RadiAnt» (enlace radiant://). Requiere RadiAnt instalado en el puesto", "manifest": "plugins/radiant/manifest.json" },
+    { "name": "osirix", "description": "Botón «Ver en OsiriX» (enlace osirix://). Requiere OsiriX con este PACS como ubicación", "manifest": "plugins/osirix/manifest.json" },
+    { "name": "horos", "description": "Botón «Ver en Horos» (enlace horos://). Requiere Horos con este PACS como ubicación", "manifest": "plugins/horos/manifest.json" },
+    { "name": "weasis", "description": "Botón «Ver en Weasis» (enlace weasis://). Weasis descarga el estudio por DICOMweb", "manifest": "plugins/weasis/manifest.json" },
+    { "name": "oviyam", "description": "Botón «Ver en Oviyam»: abre el estudio en un Oviyam ya desplegado", "manifest": "plugins/oviyam/manifest.json" }
+  ]
+}

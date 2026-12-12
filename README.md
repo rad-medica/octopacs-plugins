@@ -19,6 +19,14 @@ that octoPACS installs from a manifest URL and shows as a button on every study.
 
 `crates/gateway` is what the services share: sign-in, the same-origin DICOMweb relay, ZIP building, the manifest.
 
+## Marketplace
+
+`marketplace.json` is the catalog the octoPACS console shows in *Plugins → Marketplace*. Each entry has `name`,
+`description`, `manifest` and optionally `service` and `docs`. A relative `manifest` is resolved against the catalog's
+own URL (the manifest-only viewers install straight from this repository). A `service` entry points at the address
+where that service runs by default; the console lets the operator change it, and the service must be running before
+it is installed. Add a plugin here when you add it to the repository.
+
 ## How a plugin authenticates
 
 A plugin button is a link the browser opens on another origin. The console's session does not travel with it and
