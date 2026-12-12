@@ -1,7 +1,7 @@
-//! What every RustPACS plugin service shares.
+//! What every octoPACS plugin service shares.
 //!
 //! A plugin button in the console is only a link the browser opens on another origin: the console's session does not
-//! travel with it, and RustPACS sends no CORS headers. So each service here:
+//! travel with it, and octoPACS sends no CORS headers. So each service here:
 //! * holds **no** PACS credential of its own (the broker is the one exception, and it scopes it to a study);
 //! * asks the staff user for their own API token once, checks it against the PACS and keeps it server-side behind an
 //!   `HttpOnly` cookie;
@@ -34,7 +34,7 @@ pub struct Cfg {
     pub addr: SocketAddr,
     /// How browsers reach this service. Always ends with `/`.
     pub public_url: String,
-    /// RustPACS HTTP origin, without a trailing `/`.
+    /// octoPACS HTTP origin, without a trailing `/`.
     pub pacs: String,
 }
 
@@ -299,9 +299,9 @@ fn login_form(gw: &Gateway, next: &str, error: &str) -> Html<String> {
     page(
         "Iniciar sesión",
         &format!(
-            "<h1>{}</h1><p class=\"muted\">Este servicio trabaja con tus permisos en RustPACS. Pega tu token de API una vez; se guarda solo en este servidor mientras dure la sesión.</p>\
+            "<h1>{}</h1><p class=\"muted\">Este servicio trabaja con tus permisos en octoPACS. Pega tu token de API una vez; se guarda solo en este servidor mientras dure la sesión.</p>\
              <form class=\"card\" method=\"post\" action=\"/login\">{err}<input type=\"hidden\" name=\"next\" value=\"{}\">\
-             <label for=\"t\">Token de API de RustPACS</label><input id=\"t\" name=\"token\" type=\"password\" autocomplete=\"off\" required autofocus>\
+             <label for=\"t\">Token de API de octoPACS</label><input id=\"t\" name=\"token\" type=\"password\" autocomplete=\"off\" required autofocus>\
              <button type=\"submit\">Entrar</button></form>",
             esc(gw.cfg.name),
             esc(next)
@@ -328,7 +328,7 @@ async fn login(State(gw): State<Shared>, Form(f): Form<LoginForm>) -> Response {
         }
         Err(e) => {
             tracing::warn!("sign-in refused: {e}");
-            (StatusCode::UNAUTHORIZED, login_form(&gw, next, "RustPACS no aceptó ese token.")).into_response()
+            (StatusCode::UNAUTHORIZED, login_form(&gw, next, "octoPACS no aceptó ese token.")).into_response()
         }
     }
 }
@@ -427,8 +427,8 @@ pub async fn ohif_config() -> Response {
     namespace: '@ohif/extension-default.dataSourcesModule.dicomweb',
     sourceName: 'dicomweb',
     configuration: {
-      friendlyName: 'RustPACS',
-      name: 'rustpacs',
+      friendlyName: 'octoPACS',
+      name: 'octopacs',
       qidoRoot: window.location.origin + '/dicomweb',
       wadoRoot: window.location.origin + '/dicomweb',
       wadoUriRoot: window.location.origin + '/dicomweb/wado',
@@ -530,7 +530,7 @@ pub fn zip_response(file: tokio::fs::File, len: u64, stem: &str) -> Response {
 
 // ---- manifest and serving ------------------------------------------------------------------------------------
 
-/// The manifest RustPACS installs (console -> Plugins -> manifest URL): one button per study that opens
+/// The manifest octoPACS installs (console -> Plugins -> manifest URL): one button per study that opens
 /// `<base_url><action_path>`. `base_url` defaults to this service's public URL and stays editable in the console.
 pub fn manifest(cfg: &Cfg, description: &str, label: &str, action_path: &str) -> Value {
     json!({

@@ -9,7 +9,7 @@
       "type": "url",
       "default": "http://127.0.0.1:8080/dicomweb",
       "required": true,
-      "help": "Raíz DICOMweb a la que Weasis llega desde el puesto. Weasis no envía el token de RustPACS: debe ser una dirección que no lo pida (un proxy que añada la credencial, dentro de la red clínica)"
+      "help": "Raíz DICOMweb a la que Weasis llega desde el puesto. Weasis no envía el token de octoPACS: debe ser una dirección que no lo pida (un proxy que añada la credencial, dentro de la red clínica)"
     }
   ],
   "actions": [

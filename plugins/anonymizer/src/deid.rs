@@ -22,7 +22,7 @@ use dicom_dictionary_std::tags;
 use dicom_object::{FileMetaTableBuilder, InMemDicomObject};
 use sha2::{Digest, Sha256};
 
-pub const METHOD: &str = "RustPACS anonymizer, after PS3.15 Annex E; dates and patient characteristics retained";
+pub const METHOD: &str = "octoPACS anonymizer, after PS3.15 Annex E; dates and patient characteristics retained";
 
 /// Removed wherever they appear, at any depth.
 const REMOVE: &[Tag] = &[

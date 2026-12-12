@@ -1,8 +1,8 @@
-# rust-pacs-plugins
+# octopacs-plugins
 
-Plugins for [RustPACS](https://github.com/AjRoAs/rust-pacs): viewers, ZIP download, an anonymizer and a results
+Plugins for [octoPACS](https://github.com/rad-medica/octopacs): viewers, ZIP download, an anonymizer and a results
 delivery broker. Nothing here runs inside the PACS: each plugin is its own small HTTP service (or just a manifest)
-that RustPACS installs from a manifest URL and shows as a button on every study.
+that octoPACS installs from a manifest URL and shows as a button on every study.
 
 **Not a medical device. Not for diagnostic use.**
 
@@ -22,10 +22,10 @@ that RustPACS installs from a manifest URL and shows as a button on every study.
 ## How a plugin authenticates
 
 A plugin button is a link the browser opens on another origin. The console's session does not travel with it and
-RustPACS sends no CORS headers. So:
+octoPACS sends no CORS headers. So:
 
 - **Staff services** (`ohif`, `radspider-web`, `study-zip`, `anonymizer`) hold no PACS credential. On first use the
-  user pastes their own RustPACS API token; the service checks it against `/api/me`, keeps it in memory and sets an
+  user pastes their own octoPACS API token; the service checks it against `/api/me`, keeps it in memory and sets an
   `HttpOnly` cookie. Every request to the PACS goes out with that user's token, so the PACS still enforces their role
   and bucket access. Sessions last 12 hours and are lost on restart.
 - **Viewers** read DICOMweb from `/dicomweb/...` on the service's own origin, relayed to the PACS (read only: GET and
@@ -37,7 +37,7 @@ RustPACS sends no CORS headers. So:
 
 ```sh
 cargo build --release
-export PACS_URL=http://127.0.0.1:8080          # RustPACS HTTP origin
+export PACS_URL=http://127.0.0.1:8080          # octoPACS HTTP origin
 
 scripts/fetch-ohif.sh                          # pinned official OHIF build -> plugins/ohif/dist (not versioned)
 ./target/release/ohif
@@ -47,7 +47,7 @@ RADSPIDER_WEB_DIR=/path/to/radspider-web/dist ./target/release/radspider-web
 BROKER_PACS_TOKEN_FILE=/secure/reader.token ./target/release/results-broker
 ```
 
-Then, in the RustPACS console, *Plugins → URL del manifest*: `http://<host>:<port>/plugin.json` for each service, and
+Then, in the octoPACS console, *Plugins → URL del manifest*: `http://<host>:<port>/plugin.json` for each service, and
 paste the `plugins/<name>/manifest.json` of the manifest-only viewers into *manifest inline*.
 
 | Variable | Default | Applies to |
@@ -73,9 +73,9 @@ Staff with role `clinician` or `admin` open *Entregar resultados* on a study and
 
 - The link token has 244 random bits and is shown once. Only its SHA-256 is stored.
 - A link can be revoked; revoking also ends the sessions opened from it. Five wrong access codes lock it.
-- Every relayed path is pinned to the link's study **and** to the series and instances that belong to it (RustPACS
+- Every relayed path is pinned to the link's study **and** to the series and instances that belong to it (octoPACS
   resolves series and instance paths by their own UID). Study search is forced onto that study, and only a short
-  list of query parameters passes (RustPACS lets a `StudyInstanceUID` in the query override the path). Only GET.
+  list of query parameters passes (octoPACS lets a `StudyInstanceUID` in the query override the path). Only GET.
 - Unknown, expired, revoked and locked links all answer the same 404.
 - Pages are sent with `Referrer-Policy: no-referrer`, `X-Robots-Tag: noindex` and `Cache-Control: no-store`.
 - Opens, downloads, refusals and revocations go to the log with the link's public id, never its token.
@@ -113,7 +113,7 @@ They only build a link; the viewer must be installed on the workstation (or depl
 | `weasis` | `weasis://?$dicom:rs --url "<dicomweb>" -r "studyUID=<uid>"` |
 | `oviyam` | `<base>viewer.html?serverName=<name>&studyUID=<uid>` |
 
-Weasis sends no RustPACS token: give it a DICOMweb address that does not ask for one (a proxy inside the clinical
+Weasis sends no octoPACS token: give it a DICOMweb address that does not ask for one (a proxy inside the clinical
 network that adds the credential). These link formats follow each viewer's documentation and have not been tested
 against the applications themselves.
 

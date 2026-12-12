@@ -7,7 +7,7 @@
       "key": "server_name",
       "label": "Nombre del servidor en OsiriX",
       "type": "string",
-      "default": "RUSTPACS",
+      "default": "OCTOPACS",
       "required": true,
       "help": "Nombre con el que este PACS aparece en OsiriX, Preferencias → Ubicaciones. OsiriX recupera el estudio desde ese nodo"
     }

@@ -67,7 +67,7 @@ impl Share {
     }
 }
 
-/// What one link may read: its study, and the series and instances that belong to it. RustPACS resolves series and
+/// What one link may read: its study, and the series and instances that belong to it. octoPACS resolves series and
 /// instance paths by their own UID alone, so the study segment is not enough to pin a request.
 struct Scope {
     share: String,
@@ -76,7 +76,7 @@ struct Scope {
     sops: HashSet<String>,
 }
 
-/// Query parameters a visitor may send. Anything else is dropped: RustPACS lets a `StudyInstanceUID` (or any other
+/// Query parameters a visitor may send. Anything else is dropped: octoPACS lets a `StudyInstanceUID` (or any other
 /// attribute) in the query widen a search past the study in the path.
 const QUERY_OK: &[&str] = &["includefield", "limit", "offset", "fuzzymatching", "accept", "window", "viewport", "quality"];
 
@@ -552,7 +552,7 @@ fn load(file: &std::path::Path) -> Result<Vec<Share>> {
 async fn main() -> Result<()> {
     gateway::init_logs();
     let gw = Gateway::new(Cfg::from_env("results-broker", 18105)?)?;
-    let token_file = std::env::var("BROKER_PACS_TOKEN_FILE").map_err(|_| anyhow!("BROKER_PACS_TOKEN_FILE is required: a file with the API token of a reader user of RustPACS"))?;
+    let token_file = std::env::var("BROKER_PACS_TOKEN_FILE").map_err(|_| anyhow!("BROKER_PACS_TOKEN_FILE is required: a file with the API token of a reader user of octoPACS"))?;
     let token = std::fs::read_to_string(&token_file).with_context(|| format!("reading {token_file}"))?.trim().to_string();
     let who = gw.whoami(&token).await.context("the broker's PACS token was refused")?;
     if who.role != "reader" {

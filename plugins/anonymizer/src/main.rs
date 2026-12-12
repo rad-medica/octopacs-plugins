@@ -18,7 +18,7 @@ struct Download {
 
 fn readme(written: usize, skipped: usize) -> String {
     format!(
-        "Estudio anonimizado por RustPACS.\n\nMétodo: {}.\n\nInstancias incluidas: {written}\nInstancias excluidas: {skipped} (informes estructurados, documentos encapsulados, estados de presentación e imágenes marcadas con anotaciones quemadas).\n\n\
+        "Estudio anonimizado por octoPACS.\n\nMétodo: {}.\n\nInstancias incluidas: {written}\nInstancias excluidas: {skipped} (informes estructurados, documentos encapsulados, estados de presentación e imágenes marcadas con anotaciones quemadas).\n\n\
          Se eliminan los elementos privados, todos los nombres de persona y textos libres, los identificadores del paciente, del centro y del personal, y se reemplazan todos los UID.\n\
          Se conservan las fechas, el sexo, la edad, el peso y la talla.\n\n\
          LÍMITE: el texto quemado en los píxeles (ecografías, capturas secundarias, radiografías con rótulo) NO se detecta ni se borra. Revise las imágenes antes de compartirlas.\n",

@@ -1,4 +1,4 @@
-//! `ohif`: the OHIF viewer on its own origin, reading RustPACS through the same-origin `/dicomweb` relay.
+//! `ohif`: the OHIF viewer on its own origin, reading octoPACS through the same-origin `/dicomweb` relay.
 //! The build is not in this repository: `scripts/fetch-ohif.sh` downloads the pinned official release.
 
 use axum::routing::get;
