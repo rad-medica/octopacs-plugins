@@ -1,0 +1,72 @@
+<style>
+main{max-width:1100px}
+#bar{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
+#bar button{margin:0;padding:6px 12px;font-weight:400}
+#bar button[aria-pressed=true]{background:#3fb6a8;color:#06201c;border-color:#3fb6a8}
+#stage{background:#000;border-radius:10px;display:flex;align-items:center;justify-content:center;min-height:50vh;touch-action:pan-y}
+#img{width:100%;height:72vh;object-fit:contain;display:block}
+#nav{display:flex;align-items:center;gap:12px;margin-top:10px}
+#nav input{flex:1;padding:0}
+#nav button{margin:0;padding:6px 14px}
+</style>
+<h1>Imágenes</h1>
+<p class="muted">Elige una serie y recorre las imágenes con la barra, la rueda del ratón o las flechas. <a href="/entrega">Volver</a></p>
+<div id="bar" role="group" aria-label="Series"></div>
+<div id="stage"><img id="img" alt="Imagen del estudio"></div>
+<div id="nav">
+  <button type="button" class="ghost" id="prev" aria-label="Imagen anterior">‹</button>
+  <input type="range" id="pos" min="1" max="1" value="1" aria-label="Imagen">
+  <button type="button" class="ghost" id="next" aria-label="Imagen siguiente">›</button>
+  <span class="muted" id="count" aria-live="polite"></span>
+</div>
+<p class="err" id="err" role="alert"></p>
+<script>
+const study = '__STUDY__', root = '/dicomweb/studies/' + study;
+const $ = (id) => document.getElementById(id);
+const val = (o, tag) => (o[tag] && o[tag].Value && o[tag].Value[0]) ?? '';
+const json = (url) => fetch(url, { headers: { Accept: 'application/dicom+json' } }).then((r) => r.ok ? (r.status === 204 ? [] : r.json()) : Promise.reject(new Error('HTTP ' + r.status)));
+let frames = [], at = 0;
+
+function show(i) {
+  if (!frames.length) return;
+  at = Math.min(frames.length - 1, Math.max(0, i));
+  $('img').src = frames[at];
+  $('pos').value = at + 1;
+  $('count').textContent = (at + 1) + ' / ' + frames.length;
+  // Warm the cache for the next image so scrolling does not flash.
+  if (frames[at + 1]) new Image().src = frames[at + 1];
+}
+
+async function open(series, button) {
+  for (const b of $('bar').children) b.setAttribute('aria-pressed', b === button);
+  try {
+    const rows = await json(root + '/series/' + series + '/instances');
+    rows.sort((a, b) => (Number(val(a, '00200013')) || 0) - (Number(val(b, '00200013')) || 0));
+    frames = rows.map((r) => root + '/series/' + series + '/instances/' + val(r, '00080018') + '/rendered');
+    $('pos').max = Math.max(1, frames.length);
+    show(Math.floor(frames.length / 2));
+  } catch (e) { $('err').textContent = 'No se pudo abrir la serie: ' + e.message; }
+}
+
+$('pos').addEventListener('input', (e) => show(Number(e.target.value) - 1));
+$('prev').addEventListener('click', () => show(at - 1));
+$('next').addEventListener('click', () => show(at + 1));
+$('stage').addEventListener('wheel', (e) => { e.preventDefault(); show(at + Math.sign(e.deltaY)); }, { passive: false });
+document.addEventListener('keydown', (e) => { if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') show(at - 1); if (e.key === 'ArrowRight' || e.key === 'ArrowDown') show(at + 1); });
+$('img').addEventListener('error', () => { $('err').textContent = 'Esta imagen no se puede mostrar aquí; descarga el ZIP para verla en un visor DICOM.'; });
+$('img').addEventListener('load', () => { $('err').textContent = ''; });
+
+json(root + '/series').then((series) => {
+  series.sort((a, b) => (Number(val(a, '00200011')) || 0) - (Number(val(b, '00200011')) || 0));
+  series.forEach((s, i) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'ghost';
+    b.textContent = [val(s, '00080060'), val(s, '0008103E') || 'Serie ' + (val(s, '00200011') || i + 1)].filter(Boolean).join(' · ');
+    b.addEventListener('click', () => open(val(s, '0020000E'), b));
+    $('bar').appendChild(b);
+    if (i === 0) open(val(s, '0020000E'), b);
+  });
+  if (!series.length) $('err').textContent = 'El estudio no tiene series.';
+}).catch((e) => { $('err').textContent = 'No se pudo cargar el estudio: ' + e.message; });
+</script>

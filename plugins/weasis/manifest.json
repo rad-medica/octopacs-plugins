@@ -1,0 +1,23 @@
+{
+  "name": "weasis",
+  "version": "0.1.0",
+  "description": "Weasis: botón «Ver en Weasis» (enlace weasis://). Weasis descarga el estudio por DICOMweb",
+  "settings": [
+    {
+      "key": "dicomweb_url",
+      "label": "DICOMweb que usa Weasis",
+      "type": "url",
+      "default": "http://127.0.0.1:8080/dicomweb",
+      "required": true,
+      "help": "Raíz DICOMweb a la que Weasis llega desde el puesto. Weasis no envía el token de RustPACS: debe ser una dirección que no lo pida (un proxy que añada la credencial, dentro de la red clínica)"
+    }
+  ],
+  "actions": [
+    {
+      "id": "open",
+      "label": "Ver en Weasis",
+      "url": "weasis://?%24dicom%3Ars%20--url%20%22{setting.dicomweb_url}%22%20-r%20%22studyUID%3D{study_uid}%22",
+      "target": "_self"
+    }
+  ]
+}

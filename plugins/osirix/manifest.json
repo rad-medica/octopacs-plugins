@@ -1,0 +1,23 @@
+{
+  "name": "osirix",
+  "version": "0.1.0",
+  "description": "OsiriX: botón «Ver en OsiriX» (enlace osirix://). OsiriX recupera el estudio del nodo configurado y lo abre",
+  "settings": [
+    {
+      "key": "server_name",
+      "label": "Nombre del servidor en OsiriX",
+      "type": "string",
+      "default": "RUSTPACS",
+      "required": true,
+      "help": "Nombre con el que este PACS aparece en OsiriX, Preferencias → Ubicaciones. OsiriX recupera el estudio desde ese nodo"
+    }
+  ],
+  "actions": [
+    {
+      "id": "open",
+      "label": "Ver en OsiriX",
+      "url": "osirix://?methodName=retrieve&serverName={setting.server_name}&filterKey=StudyInstanceUID&filterValue={study_uid}",
+      "target": "_self"
+    }
+  ]
+}

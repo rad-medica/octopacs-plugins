@@ -1,0 +1,30 @@
+{
+  "name": "oviyam",
+  "version": "0.1.0",
+  "description": "Oviyam: botón «Ver en Oviyam», abre el estudio en un Oviyam ya desplegado",
+  "settings": [
+    {
+      "key": "base_url",
+      "label": "Dirección de Oviyam",
+      "type": "url",
+      "default": "http://127.0.0.1:8081/oviyam2/",
+      "required": true,
+      "help": "Dirección del Oviyam desplegado, terminada en /"
+    },
+    {
+      "key": "server_name",
+      "label": "Servidor en Oviyam",
+      "type": "string",
+      "default": "",
+      "help": "Nombre del servidor que apunta a este PACS en la configuración de Oviyam. Vacío: el predeterminado"
+    }
+  ],
+  "actions": [
+    {
+      "id": "open",
+      "label": "Ver en Oviyam",
+      "url": "{setting.base_url|raw}viewer.html?[serverName={setting.server_name}&]studyUID={study_uid}",
+      "target": "_blank"
+    }
+  ]
+}

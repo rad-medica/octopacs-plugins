@@ -1,0 +1,29 @@
+[workspace]
+resolver = "3"
+members = ["crates/gateway", "plugins/ohif", "plugins/radspider-web", "plugins/zip", "plugins/anonymizer", "plugins/broker"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+gateway = { path = "crates/gateway" }
+anyhow = "1"
+axum = "0.8"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["io"] }
+tower-http = { version = "0.6", default-features = false, features = ["fs"] }
+tracing = "0.1"
+tracing-subscriber = "0.3"
+uuid = { version = "1", features = ["v4"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+tempfile = "3"
+sha2 = "0.10"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+dicom-core = "0.10.1"
+dicom-object = "0.10.1"
+dicom-dictionary-std = "0.10.1"

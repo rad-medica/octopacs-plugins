@@ -1,0 +1,12 @@
+{
+  "name": "radspider-desktop",
+  "version": "0.1.0",
+  "description": "Visor de escritorio radspider: botón «Ver en radspider» que abre el estudio con el enlace radspider://. Requiere radspider instalado, el enlace registrado y este PACS configurado como nodo",
+  "settings": [
+    { "key": "scheme", "label": "Esquema del enlace", "type": "select", "default": "radspider", "options": ["radspider", "radiant"], "help": "«radiant» sirve si el escritorio lo tiene registrado en modo compatible con RadiAnt" },
+    { "key": "pacs_node", "label": "Nodo PACS en radspider", "type": "string", "default": "", "help": "Título AE (-paet) del nodo que apunta a este PACS en los ajustes de radspider. Vacío: radspider consulta todos sus nodos" }
+  ],
+  "actions": [
+    { "id": "open", "label": "Ver en radspider", "url": "{setting.scheme|raw}://?[n=paet&v={setting.pacs_node}&]n=pstv&v=0020000D&v=%22{study_uid}%22", "target": "_self" }
+  ]
+}

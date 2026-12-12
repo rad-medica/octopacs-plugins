@@ -1,0 +1,593 @@
+//! What every RustPACS plugin service shares.
+//!
+//! A plugin button in the console is only a link the browser opens on another origin: the console's session does not
+//! travel with it, and RustPACS sends no CORS headers. So each service here:
+//! * holds **no** PACS credential of its own (the broker is the one exception, and it scopes it to a study);
+//! * asks the staff user for their own API token once, checks it against the PACS and keeps it server-side behind an
+//!   `HttpOnly` cookie;
+//! * relays DICOMweb on its own origin (`/dicomweb/...`), so a browser viewer needs neither CORS nor the token.
+
+use anyhow::{anyhow, bail, Context, Result};
+use axum::body::Body;
+use axum::extract::{FromRef, FromRequestParts, Query, Request, State};
+use axum::http::request::Parts;
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::middleware::{from_fn_with_state, Next};
+use axum::response::{Html, IntoResponse, Redirect, Response};
+use axum::routing::get;
+use axum::{Form, Json, Router};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::Write;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tower_http::services::{ServeDir, ServeFile};
+
+// ---- configuration ----------------------------------------------------------------------------------
+
+pub struct Cfg {
+    /// Plugin name: also the manifest name and the cookie suffix.
+    pub name: &'static str,
+    pub addr: SocketAddr,
+    /// How browsers reach this service. Always ends with `/`.
+    pub public_url: String,
+    /// RustPACS HTTP origin, without a trailing `/`.
+    pub pacs: String,
+}
+
+impl Cfg {
+    /// `PLUGIN_ADDR` (default `127.0.0.1:<port>`), `PLUGIN_PUBLIC_URL` (default `http://<addr>/`),
+    /// `PACS_URL` (default `http://127.0.0.1:8080`).
+    pub fn from_env(name: &'static str, port: u16) -> Result<Self> {
+        let addr: SocketAddr = std::env::var("PLUGIN_ADDR").unwrap_or_else(|_| format!("127.0.0.1:{port}")).parse().context("PLUGIN_ADDR must be ip:port")?;
+        let mut public_url = std::env::var("PLUGIN_PUBLIC_URL").unwrap_or_else(|_| format!("http://{addr}/"));
+        if !public_url.ends_with('/') {
+            public_url.push('/');
+        }
+        let pacs = std::env::var("PACS_URL").unwrap_or_else(|_| "http://127.0.0.1:8080".into()).trim_end_matches('/').to_string();
+        for (what, u) in [("PLUGIN_PUBLIC_URL", &public_url), ("PACS_URL", &pacs)] {
+            if !(u.starts_with("http://") || u.starts_with("https://")) {
+                bail!("{what} must be http(s)");
+            }
+        }
+        Ok(Self { name, addr, public_url, pacs })
+    }
+
+    fn secure(&self) -> bool {
+        self.public_url.starts_with("https://")
+    }
+}
+
+/// A directory that must hold an `index.html` (a viewer build).
+pub fn site_dir(var: &str, default: &str) -> Result<PathBuf> {
+    let dir = PathBuf::from(std::env::var(var).unwrap_or_else(|_| default.into()));
+    if !dir.join("index.html").is_file() {
+        bail!("{var}={} has no index.html", dir.display());
+    }
+    Ok(dir)
+}
+
+// ---- sessions ---------------------------------------------------------------------------------------
+
+/// Server-side sessions behind an `HttpOnly` cookie. Lost on restart: the user signs in again.
+pub struct Sessions<T> {
+    cookie: String,
+    secure: bool,
+    ttl: Duration,
+    map: Mutex<HashMap<String, (T, Instant)>>,
+}
+
+/// 244 random bits from the OS generator.
+pub fn random_id() -> String {
+    format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
+}
+
+fn cookie_of<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|kv| kv.trim().split_once('='))
+        .find(|(k, _)| *k == name)
+        .map(|(_, v)| v)
+}
+
+impl<T: Clone> Sessions<T> {
+    /// Cookies ignore the port, so every service on one host needs its own cookie name.
+    pub fn new(cookie: String, secure: bool, ttl: Duration) -> Self {
+        Self { cookie, secure, ttl, map: Mutex::new(HashMap::new()) }
+    }
+
+    fn set_cookie(&self, id: &str, max_age: u64) -> HeaderValue {
+        let secure = if self.secure { "; Secure" } else { "" };
+        HeaderValue::from_str(&format!("{}={id}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure}", self.cookie)).expect("cookie is ascii")
+    }
+
+    /// Start a session; the value goes into `Set-Cookie`.
+    pub fn open(&self, value: T) -> HeaderValue {
+        let id = random_id();
+        let mut map = self.map.lock().unwrap();
+        let now = Instant::now();
+        map.retain(|_, (_, until)| *until > now);
+        map.insert(id.clone(), (value, now + self.ttl));
+        self.set_cookie(&id, self.ttl.as_secs())
+    }
+
+    pub fn get(&self, headers: &HeaderMap) -> Option<T> {
+        let id = cookie_of(headers, &self.cookie)?;
+        let map = self.map.lock().unwrap();
+        map.get(id).filter(|(_, until)| *until > Instant::now()).map(|(v, _)| v.clone())
+    }
+
+    /// End the session; the value goes into `Set-Cookie`.
+    pub fn close(&self, headers: &HeaderMap) -> HeaderValue {
+        if let Some(id) = cookie_of(headers, &self.cookie) {
+            self.map.lock().unwrap().remove(id);
+        }
+        self.set_cookie("", 0)
+    }
+
+    /// Drop every session `f` selects (a revoked share, for instance).
+    pub fn drop_where(&self, f: impl Fn(&T) -> bool) {
+        self.map.lock().unwrap().retain(|_, (v, _)| !f(v));
+    }
+}
+
+// ---- the gateway and the staff session ---------------------------------------------------------------
+
+pub struct Gateway {
+    pub cfg: Cfg,
+    pub http: reqwest::Client,
+    staff: Sessions<Staff>,
+}
+
+pub type Shared = Arc<Gateway>;
+
+/// A signed-in PACS user: their own token, relayed upstream, never sent to the browser.
+#[derive(Clone)]
+pub struct Staff {
+    pub token: String,
+    pub username: String,
+    pub role: String,
+}
+
+impl Staff {
+    /// Roles that may hand patient data to someone outside the PACS.
+    pub fn may_share(&self) -> bool {
+        matches!(self.role.as_str(), "admin" | "clinician")
+    }
+}
+
+impl Gateway {
+    pub fn new(cfg: Cfg) -> Result<Shared> {
+        let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).build()?;
+        let staff = Sessions::new(format!("pp_{}", cfg.name.replace('-', "_")), cfg.secure(), Duration::from_secs(12 * 3600));
+        Ok(Arc::new(Self { cfg, http, staff }))
+    }
+
+    /// Who a token belongs to, as the PACS says.
+    pub async fn whoami(&self, token: &str) -> Result<Staff> {
+        let me = self.get_json(token, "/api/me").await?;
+        let text = |k: &str| me.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+        Ok(Staff { token: token.to_string(), username: text("username"), role: text("role") })
+    }
+
+    pub async fn get_json(&self, token: &str, path: &str) -> Result<Value> {
+        let r = self.http.get(format!("{}{path}", self.cfg.pacs)).bearer_auth(token).timeout(Duration::from_secs(30)).send().await?;
+        if !r.status().is_success() {
+            bail!("PACS answered {} to {path}", r.status());
+        }
+        Ok(r.json().await?)
+    }
+
+    /// SOP Instance UIDs of a study, in series and instance order.
+    pub async fn instances(&self, token: &str, study: &str) -> Result<Vec<String>> {
+        let v = self.get_json(token, &format!("/api/studies/{study}/instances")).await?;
+        let rows = v.as_array().ok_or_else(|| anyhow!("unexpected instance list"))?;
+        Ok(rows.iter().filter_map(|r| r.get("sop_uid").and_then(Value::as_str)).filter(|u| uid_ok(u)).map(str::to_string).collect())
+    }
+
+    /// One instance as stored (Part 10, no transcoding).
+    pub async fn fetch_dicom(&self, token: &str, sop_uid: &str) -> Result<Vec<u8>> {
+        let url = format!("{}/wado?requestType=WADO&objectUID={sop_uid}&contentType=application/dicom&transferSyntax=*", self.cfg.pacs);
+        let r = self.http.get(url).bearer_auth(token).timeout(Duration::from_secs(120)).send().await?;
+        if !r.status().is_success() {
+            bail!("PACS answered {} for instance {sop_uid}", r.status());
+        }
+        Ok(r.bytes().await?.to_vec())
+    }
+}
+
+/// A DICOM UID, and nothing that could alter a URL or a file name.
+pub fn uid_ok(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+}
+
+fn wants_html(parts: &Parts) -> bool {
+    parts.method == Method::GET && parts.headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()).is_some_and(|a| a.contains("text/html"))
+}
+
+fn to_login(parts: &Parts) -> Response {
+    if !wants_html(parts) {
+        return (StatusCode::UNAUTHORIZED, "sign in at /login").into_response();
+    }
+    let next = parts.uri.path_and_query().map(|p| p.as_str()).unwrap_or("/");
+    Redirect::to(&format!("/login?next={}", pct(next))).into_response()
+}
+
+/// Handlers take `Staff` as an argument: without a session a page goes to `/login`, anything else gets 401.
+impl<S> FromRequestParts<S> for Staff
+where
+    Shared: FromRef<S>,
+    S: Send + Sync,
+{
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Response> {
+        let gw = Shared::from_ref(state);
+        gw.staff.get(&parts.headers).ok_or_else(|| to_login(parts))
+    }
+}
+
+/// Middleware for routes that take no `Staff` argument (static files).
+pub async fn require_staff(State(gw): State<Shared>, req: Request, next: Next) -> Response {
+    let (parts, body) = req.into_parts();
+    if gw.staff.get(&parts.headers).is_none() {
+        return to_login(&parts);
+    }
+    next.run(Request::from_parts(parts, body)).await
+}
+
+// ---- pages --------------------------------------------------------------------------------------------
+
+pub fn esc(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
+}
+
+pub fn pct(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'/') {
+            o.push(b as char);
+        } else {
+            o.push_str(&format!("%{b:02X}"));
+        }
+    }
+    o
+}
+
+const CSS: &str = "*{box-sizing:border-box}body{margin:0;font:16px/1.5 system-ui,sans-serif;background:#0f1418;color:#e6edf3}\
+main{max-width:720px;margin:0 auto;padding:32px 20px}h1{font-size:22px;margin:0 0 4px}p{margin:8px 0}.muted{color:#9aa7b2;font-size:14px}\
+.card{background:#172027;border:1px solid #26333d;border-radius:10px;padding:20px;margin-top:16px}\
+label{display:block;font-size:14px;color:#9aa7b2;margin:12px 0 4px}input,select{width:100%;padding:10px;border-radius:8px;border:1px solid #33434f;background:#0f1418;color:inherit;font:inherit}\
+button,.btn{display:inline-block;margin-top:16px;padding:10px 18px;border-radius:8px;border:0;background:#3fb6a8;color:#06201c;font:inherit;font-weight:600;cursor:pointer;text-decoration:none}\
+.btn.ghost,button.ghost{background:transparent;color:#e6edf3;border:1px solid #33434f}.err{color:#ff8a80}a{color:#6fd3c6}\
+table{width:100%;border-collapse:collapse;font-size:14px}td,th{text-align:left;padding:8px 6px;border-bottom:1px solid #26333d}code{font-size:13px;word-break:break-all}";
+
+/// A complete HTML page. `body` is trusted markup: escape every value with [`esc`].
+pub fn page(title: &str, body: &str) -> Html<String> {
+    Html(format!(
+        "<!doctype html><html lang=\"es\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+         <meta name=\"referrer\" content=\"no-referrer\"><title>{}</title><style>{CSS}</style></head><body><main>{body}</main></body></html>",
+        esc(title)
+    ))
+}
+
+pub fn error_page(status: StatusCode, message: &str) -> Response {
+    (status, page("Error", &format!("<h1>No se pudo completar</h1><p class=\"err\">{}</p>", esc(message)))).into_response()
+}
+
+/// Only a path on this service: never `//host` or a scheme.
+fn safe_next(next: Option<&str>) -> &str {
+    match next {
+        Some(n) if n.starts_with('/') && !n.starts_with("//") && !n.starts_with("/\\") => n,
+        _ => "/",
+    }
+}
+
+#[derive(Deserialize)]
+struct LoginQuery {
+    next: Option<String>,
+}
+
+fn login_form(gw: &Gateway, next: &str, error: &str) -> Html<String> {
+    let err = if error.is_empty() { String::new() } else { format!("<p class=\"err\">{}</p>", esc(error)) };
+    page(
+        "Iniciar sesión",
+        &format!(
+            "<h1>{}</h1><p class=\"muted\">Este servicio trabaja con tus permisos en RustPACS. Pega tu token de API una vez; se guarda solo en este servidor mientras dure la sesión.</p>\
+             <form class=\"card\" method=\"post\" action=\"/login\">{err}<input type=\"hidden\" name=\"next\" value=\"{}\">\
+             <label for=\"t\">Token de API de RustPACS</label><input id=\"t\" name=\"token\" type=\"password\" autocomplete=\"off\" required autofocus>\
+             <button type=\"submit\">Entrar</button></form>",
+            esc(gw.cfg.name),
+            esc(next)
+        ),
+    )
+}
+
+async fn login_page(State(gw): State<Shared>, Query(q): Query<LoginQuery>) -> Html<String> {
+    login_form(&gw, safe_next(q.next.as_deref()), "")
+}
+
+#[derive(Deserialize)]
+struct LoginForm {
+    token: String,
+    next: Option<String>,
+}
+
+async fn login(State(gw): State<Shared>, Form(f): Form<LoginForm>) -> Response {
+    let next = safe_next(f.next.as_deref());
+    match gw.whoami(f.token.trim()).await {
+        Ok(staff) => {
+            tracing::info!("{} signed in as {}", staff.username, staff.role);
+            ([(header::SET_COOKIE, gw.staff.open(staff))], Redirect::to(next)).into_response()
+        }
+        Err(e) => {
+            tracing::warn!("sign-in refused: {e}");
+            (StatusCode::UNAUTHORIZED, login_form(&gw, next, "RustPACS no aceptó ese token.")).into_response()
+        }
+    }
+}
+
+async fn logout(State(gw): State<Shared>, headers: HeaderMap) -> Response {
+    ([(header::SET_COOKIE, gw.staff.close(&headers))], Redirect::to("/login")).into_response()
+}
+
+/// `/login`, `/logout` and `/healthz`, for any state that holds the gateway.
+pub fn staff_routes<S>() -> Router<S>
+where
+    Shared: FromRef<S>,
+    S: Clone + Send + Sync + 'static,
+{
+    Router::new()
+        .route("/login", get(login_page).post(login))
+        .route("/logout", get(logout))
+        .route("/healthz", get(|| async { Json(json!({ "ok": true })) }))
+}
+
+// ---- DICOMweb relay -----------------------------------------------------------------------------------
+
+/// A Host header is echoed upstream so the PACS builds its absolute URLs for this origin: host[:port] only.
+fn host_ok(v: &str) -> bool {
+    !v.is_empty() && v.len() <= 255 && v.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']'))
+}
+
+const RELAY_REQUEST: &[header::HeaderName] = &[header::ACCEPT, header::RANGE, header::IF_NONE_MATCH];
+const RELAY_RESPONSE: &[header::HeaderName] = &[header::CONTENT_TYPE, header::CONTENT_LENGTH, header::CONTENT_RANGE, header::ETAG, header::CACHE_CONTROL, header::WARNING];
+
+/// Relay one read-only request to the PACS with `token`. `path_and_query` is the upstream path (`/dicomweb/...`).
+/// The browser's Host goes along, so `BulkDataURI` and `RetrieveURL` in the answer point back at this service.
+pub async fn relay(gw: &Gateway, token: &str, method: &Method, path_and_query: &str, headers: &HeaderMap) -> Response {
+    if !matches!(*method, Method::GET | Method::HEAD) {
+        return (StatusCode::METHOD_NOT_ALLOWED, "read only").into_response();
+    }
+    let mut req = gw.http.request(method.clone(), format!("{}{path_and_query}", gw.cfg.pacs)).bearer_auth(token);
+    for name in RELAY_REQUEST {
+        for v in headers.get_all(name) {
+            req = req.header(name, v);
+        }
+    }
+    if let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()).filter(|v| host_ok(v)) {
+        req = req.header(header::HOST, host).header("x-forwarded-proto", if gw.cfg.secure() { "https" } else { "http" });
+    }
+    match req.send().await {
+        Ok(up) => {
+            let mut out = Response::builder().status(up.status());
+            for name in RELAY_RESPONSE {
+                if let Some(v) = up.headers().get(name) {
+                    out = out.header(name, v);
+                }
+            }
+            out.body(Body::from_stream(up.bytes_stream())).unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
+        }
+        Err(e) => {
+            tracing::warn!("PACS unreachable: {e}");
+            (StatusCode::BAD_GATEWAY, "PACS unreachable").into_response()
+        }
+    }
+}
+
+async fn staff_dicomweb(State(gw): State<Shared>, staff: Staff, req: Request) -> Response {
+    let pq = req.uri().path_and_query().map(|p| p.as_str()).unwrap_or("/");
+    relay(&gw, &staff.token, req.method(), pq, req.headers()).await
+}
+
+/// `/dicomweb/...` relayed with the signed-in user's own token.
+pub fn dicomweb_routes<S>() -> Router<S>
+where
+    Shared: FromRef<S>,
+    S: Clone + Send + Sync + 'static,
+{
+    Router::new().route("/dicomweb/{*rest}", get(staff_dicomweb))
+}
+
+/// Origin the browser used to reach this service (a reverse proxy may terminate TLS in front).
+pub fn origin(headers: &HeaderMap) -> String {
+    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).filter(|v| host_ok(v)).unwrap_or("localhost");
+    let proto = match headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()) {
+        Some("https") => "https",
+        _ => "http",
+    };
+    format!("{proto}://{host}")
+}
+
+/// `app-config.js` for an OHIF build served by this crate: one DICOMweb source, the relay on this same origin.
+pub async fn ohif_config() -> Response {
+    const JS: &str = r#"window.config = {
+  routerBasename: null,
+  extensions: [],
+  modes: [],
+  showStudyList: true,
+  defaultDataSourceName: 'dicomweb',
+  dataSources: [{
+    namespace: '@ohif/extension-default.dataSourcesModule.dicomweb',
+    sourceName: 'dicomweb',
+    configuration: {
+      friendlyName: 'RustPACS',
+      name: 'rustpacs',
+      qidoRoot: window.location.origin + '/dicomweb',
+      wadoRoot: window.location.origin + '/dicomweb',
+      wadoUriRoot: window.location.origin + '/dicomweb/wado',
+      qidoSupportsIncludeField: false,
+      imageRendering: 'wadors',
+      thumbnailRendering: 'wadors',
+      enableStudyLazyLoad: true,
+      supportsFuzzyMatching: false,
+      supportsWildcard: true,
+      supportsReject: false,
+      singlepart: 'bulkdata,video,pdf',
+      omitQuotationForMultipartRequest: true,
+    },
+  }],
+};
+"#;
+    ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8"), (header::CACHE_CONTROL, "no-cache")], JS).into_response()
+}
+
+// ---- static sites ----------------------------------------------------------------------------------------
+
+/// A built single-page viewer: files from `dir`, unknown paths fall back to `index.html` (client-side routes).
+pub fn site(dir: &Path) -> ServeDir<ServeFile> {
+    ServeDir::new(dir).append_index_html_on_directories(true).fallback(ServeFile::new(dir.join("index.html")))
+}
+
+// ---- ZIP of a study ----------------------------------------------------------------------------------------
+
+pub struct StudyZip {
+    /// Anonymous temp file (deleted on close), rewound.
+    pub file: tokio::fs::File,
+    pub len: u64,
+    pub written: usize,
+    pub skipped: usize,
+}
+
+/// Every instance of a study as a ZIP. `transform` returns the bytes to store, or `None` to leave the instance out.
+/// `readme(written, skipped)` adds a `README.txt` that travels with the files.
+pub async fn zip_study(
+    gw: &Gateway,
+    token: &str,
+    study: &str,
+    transform: impl Fn(Vec<u8>) -> Result<Option<Vec<u8>>> + Send + Sync,
+    readme: Option<&(dyn Fn(usize, usize) -> String + Sync)>,
+) -> Result<StudyZip> {
+    let uids = gw.instances(token, study).await?;
+    if uids.is_empty() {
+        bail!("the study has no instances you can read");
+    }
+    // Fast deflate: uncompressed CT/MR shrink 2-3x, already-compressed pixel data costs little.
+    let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).compression_level(Some(1));
+    let mut zw = zip::ZipWriter::new(tempfile::tempfile()?);
+    let (mut written, mut skipped) = (0usize, 0usize);
+    for uid in &uids {
+        let Some(bytes) = transform(gw.fetch_dicom(token, uid).await?).with_context(|| format!("instance {uid}"))? else {
+            skipped += 1;
+            continue;
+        };
+        written += 1;
+        // One instance at a time keeps memory flat; the write is a blocking call on a multi-thread runtime.
+        tokio::task::block_in_place(|| -> Result<()> {
+            zw.start_file(format!("IMG{written:05}.dcm"), opts)?;
+            zw.write_all(&bytes)?;
+            Ok(())
+        })?;
+    }
+    if written == 0 {
+        bail!("no instance of the study could be included");
+    }
+    let file = tokio::task::block_in_place(|| -> Result<std::fs::File> {
+        if let Some(text) = readme {
+            zw.start_file("README.txt", opts)?;
+            zw.write_all(text(written, skipped).as_bytes())?;
+        }
+        Ok(zw.finish()?)
+    })?;
+    let mut file = tokio::fs::File::from_std(file);
+    let len = file.metadata().await?.len();
+    tokio::io::AsyncSeekExt::rewind(&mut file).await?;
+    Ok(StudyZip { file, len, written, skipped })
+}
+
+/// Send a ZIP built by [`zip_study`] as a download. `stem` must be safe for a header (use a UID).
+pub fn zip_response(file: tokio::fs::File, len: u64, stem: &str) -> Response {
+    let stem: String = stem.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')).collect();
+    (
+        [
+            (header::CONTENT_TYPE, "application/zip".to_string()),
+            (header::CONTENT_LENGTH, len.to_string()),
+            (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{stem}.zip\"")),
+            (header::CACHE_CONTROL, "no-store".to_string()),
+        ],
+        Body::from_stream(tokio_util::io::ReaderStream::new(file)),
+    )
+        .into_response()
+}
+
+// ---- manifest and serving ------------------------------------------------------------------------------------
+
+/// The manifest RustPACS installs (console -> Plugins -> manifest URL): one button per study that opens
+/// `<base_url><action_path>`. `base_url` defaults to this service's public URL and stays editable in the console.
+pub fn manifest(cfg: &Cfg, description: &str, label: &str, action_path: &str) -> Value {
+    json!({
+        "name": cfg.name,
+        "version": env!("CARGO_PKG_VERSION"),
+        "description": description,
+        "settings": [{
+            "key": "base_url", "label": "Dirección del servicio", "type": "url", "default": cfg.public_url,
+            "help": "Dirección con la que el navegador llega a este plugin. Termina en /."
+        }],
+        "actions": [{ "id": "open", "label": label, "url": format!("{{setting.base_url|raw}}{action_path}"), "target": "_blank" }]
+    })
+}
+
+pub fn init_logs() {
+    tracing_subscriber::fmt().with_target(false).init();
+}
+
+pub async fn serve(cfg: &Cfg, app: Router) -> Result<()> {
+    let listener = tokio::net::TcpListener::bind(cfg.addr).await.with_context(|| format!("cannot listen on {}", cfg.addr))?;
+    tracing::info!("{} on {} (public {}), PACS {}; manifest at {}plugin.json", cfg.name, cfg.addr, cfg.public_url, cfg.pacs, cfg.public_url);
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+/// A whole viewer plugin: sign-in, same-origin DICOMweb, the built viewer behind the session, a public manifest.
+pub async fn serve_viewer(gw: Shared, dir: PathBuf, manifest: Value, extra: Router<Shared>) -> Result<()> {
+    let guarded = Router::new().merge(extra).merge(dicomweb_routes()).fallback_service(site(&dir)).layer(from_fn_with_state(gw.clone(), require_staff));
+    let app = Router::new().route("/plugin.json", get(move || async move { Json(manifest) })).merge(staff_routes()).merge(guarded).with_state(gw.clone());
+    serve(&gw.cfg, app).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uids_and_redirect_targets_are_checked() {
+        assert!(uid_ok("1.2.840.10008.1.2") && !uid_ok("") && !uid_ok("1.2/../x") && !uid_ok("1.2&a=b") && !uid_ok(&"1".repeat(65)));
+        assert_eq!(safe_next(Some("/viewer?StudyInstanceUIDs=1.2")), "/viewer?StudyInstanceUIDs=1.2");
+        for bad in [Some("//evil.example"), Some("https://evil.example"), Some("/\\evil"), None] {
+            assert_eq!(safe_next(bad), "/");
+        }
+        assert!(host_ok("pacs.local:8080") && !host_ok("a b") && !host_ok("x\ny"));
+    }
+
+    #[test]
+    fn sessions_expire_and_close() {
+        let s: Sessions<u8> = Sessions::new("pp_t".into(), false, Duration::from_secs(60));
+        let set = s.open(7);
+        let id = set.to_str().unwrap().split(';').next().unwrap().to_string();
+        let mut h = HeaderMap::new();
+        h.insert(header::COOKIE, format!("other=1; {id}").parse().unwrap());
+        assert_eq!(s.get(&h), Some(7));
+        s.close(&h);
+        assert_eq!(s.get(&h), None);
+        let gone: Sessions<u8> = Sessions::new("pp_t".into(), false, Duration::ZERO);
+        let set = gone.open(1);
+        h.insert(header::COOKIE, set.to_str().unwrap().split(';').next().unwrap().parse().unwrap());
+        assert_eq!(gone.get(&h), None);
+    }
+}

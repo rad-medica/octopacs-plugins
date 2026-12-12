@@ -1,0 +1,22 @@
+{
+  "name": "radiant",
+  "version": "0.1.0",
+  "description": "RadiAnt DICOM Viewer: botón «Ver en RadiAnt» (enlace radiant://). Requiere RadiAnt instalado y este PACS configurado como nodo en él",
+  "settings": [
+    {
+      "key": "pacs_node",
+      "label": "Nodo PACS en el visor",
+      "type": "string",
+      "default": "",
+      "help": "Título AE (-paet) del nodo que apunta a este PACS en el visor. Vacío: el visor consulta todos sus nodos"
+    }
+  ],
+  "actions": [
+    {
+      "id": "open",
+      "label": "Ver en RadiAnt",
+      "url": "radiant://?[n=paet&v={setting.pacs_node}&]n=pstv&v=0020000D&v=%22{study_uid}%22",
+      "target": "_self"
+    }
+  ]
+}
