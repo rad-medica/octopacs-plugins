@@ -10,7 +10,6 @@
     { "name": "radiant", "description": "Botón «Ver en RadiAnt» (enlace radiant://). Requiere RadiAnt instalado en el puesto", "manifest": "plugins/radiant/manifest.json" },
     { "name": "osirix", "description": "Botón «Ver en OsiriX» (enlace osirix://). Requiere OsiriX con este PACS como ubicación", "manifest": "plugins/osirix/manifest.json" },
     { "name": "horos", "description": "Botón «Ver en Horos» (enlace horos://). Requiere Horos con este PACS como ubicación", "manifest": "plugins/horos/manifest.json" },
-    { "name": "weasis", "description": "Botón «Ver en Weasis» (enlace weasis://). Weasis descarga el estudio por DICOMweb", "manifest": "plugins/weasis/manifest.json" },
-    { "name": "oviyam", "description": "Botón «Ver en Oviyam»: abre el estudio en un Oviyam ya desplegado", "manifest": "plugins/oviyam/manifest.json" }
+    { "name": "weasis", "description": "Botón «Ver en Weasis» (enlace weasis://). Weasis descarga el estudio por DICOMweb", "manifest": "plugins/weasis/manifest.json" }
   ]
 }

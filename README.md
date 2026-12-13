@@ -17,6 +17,12 @@ that octoPACS installs from a manifest URL and shows as a button on every study.
 | `results-broker` | service | Entregar resultados | 18105 |
 | `radspider-desktop`, `radiant`, `osirix`, `horos`, `weasis`, `oviyam` | manifest only | Ver en … | — |
 
+octoPACS now does the five services itself: it hosts `ohif` and `radspider-web` (downloading the pinned build) and
+has `study-zip`, `anonymizer` and `results-broker` built in, each installed with one click in the marketplace, with no
+service to run. The services here are kept for octoPACS versions without that. `oviyam` is a Java web application that
+needs its own Tomcat, so it is not in the marketplace: install `plugins/oviyam/manifest.json` by its URL once Oviyam
+runs somewhere.
+
 `crates/gateway` is what the services share: sign-in, the same-origin DICOMweb relay, ZIP building, the manifest.
 
 ## Marketplace
